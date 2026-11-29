@@ -1,16 +1,21 @@
 {
+  "id": "./",
   "name": "Minik Nota",
   "short_name": "Minik Nota",
   "description": "Bebekler için dokundukça ışık ve nota",
+  "lang": "tr",
+  "dir": "ltr",
   "start_url": "./",
   "scope": "./",
   "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
   "orientation": "any",
   "background_color": "#000000",
   "theme_color": "#000000",
+  "categories": ["kids", "education", "music"],
   "icons": [
-    { "src": "icons/icon-192.webp", "type": "image/webp", "sizes": "192x192", "purpose": "any" },
-    { "src": "icons/icon-512.webp", "type": "image/webp", "sizes": "512x512", "purpose": "any" },
-    { "src": "simge.png", "type": "image/png", "sizes": "1024x1024", "purpose": "any" }
+    { "src": "icons/icon-192.png", "type": "image/png", "sizes": "192x192", "purpose": "any" },
+    { "src": "icons/icon-512.png", "type": "image/png", "sizes": "512x512", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "type": "image/png", "sizes": "512x512", "purpose": "maskable" }
   ]
 }
