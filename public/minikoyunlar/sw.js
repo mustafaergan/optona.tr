@@ -1,8 +1,8 @@
 // Otomatik üretildi (vite.config.ts). Elle düzenleme.
-const SURUM = 'minik-oyunlar-eda51981ae39';
+const SURUM = 'minik-oyunlar-cd5b53250623';
 const DOSYALAR = [
   "./",
-  "assets/index-CJX6EtiG.js",
+  "assets/index-BllMDUbF.js",
   "icons/apple-touch-icon.png",
   "icons/icon-192.png",
   "icons/icon-512.png",
