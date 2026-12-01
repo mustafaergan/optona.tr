@@ -1,11 +1,14 @@
 // Otomatik üretildi (vite.config.ts). Elle düzenleme.
-const SURUM = 'minik-deniz-a3610dfd22aa';
+const SURUM = 'minik-deniz-ffd6dc5639b0';
 const DOSYALAR = [
   "./",
-  "assets/index-B06TSSgy.js",
+  "assets/index-DLxj_GyB.js",
+  "icons/apple-touch-icon.png",
+  "icons/icon-192.png",
+  "icons/icon-512.png",
+  "icons/icon-maskable-512.png",
   "index.html",
-  "manifest.webmanifest",
-  "simge.svg"
+  "manifest.webmanifest"
 ];
 
 self.addEventListener('install', (e) => {
