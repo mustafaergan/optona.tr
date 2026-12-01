@@ -1,0 +1,13 @@
+{
+  "name": "Minik Deniz",
+  "short_name": "Minik Deniz",
+  "description": "Bebekler için sakin, göz dostu bir deniz: dokun, baloncuk çıksın, balıklar gelsin.",
+  "lang": "tr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#0b1d33",
+  "theme_color": "#0b1d33",
+  "icons": [{ "src": "simge.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
