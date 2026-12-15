@@ -585,6 +585,7 @@
   let zamanlayici = null;
   let hataSayisi = 0;
   let istekte = false;
+  let yoklamaSayisi = 0;
   let taslak = { cumleler: ["", "", ""], hedef: null, anahtar: "" };   // anlatanın yazdıkları (ekran tazelenince kaybolmasın)
 
   async function api(is, veri = {}) {
@@ -612,10 +613,13 @@
     if (!istekte) {
       istekte = true;
       try {
-        const j = await api("durum");
+        // Elimizdeki sürümü gönder: değişiklik yoksa sunucu kısa yanıt verir (veritabanına gitmez).
+        // Her 5. yoklamada tam görünüm istenir; çevrimiçi noktaları güncel kalsın.
+        yoklamaSayisi++;
+        const j = await api("durum", V && yoklamaSayisi % 5 ? { surum: V.surum } : {});
         hataSayisi = 0; baglantiGoster(false);
-        if (O) { O.zaman = Date.now(); yaz(ODA_KAYIT, O); }   // sayfa yenilenirse odaya kendiliğinden dönmek için
-        gorunumAl(j.gorunum);
+        if (O && Date.now() - (O.zaman || 0) > 30000) { O.zaman = Date.now(); yaz(ODA_KAYIT, O); }   // yenilenirse odaya dönmek için
+        if (!j.ayni) gorunumAl(j.gorunum);
       } catch (e) {
         if (e.kod === 404 || e.kod === 403) { yaz(ODA_KAYIT, null); O = null; istekte = false; anaCiz(); bildir(e.message, 4000); return; }
         hataSayisi++;
@@ -623,7 +627,7 @@
       }
       istekte = false;
     }
-    if (sahne === "oda") zamanlayici = setTimeout(yokla, document.hidden ? 5000 : 1500);
+    if (sahne === "oda") zamanlayici = setTimeout(yokla, (document.hidden ? 5000 : 1800) + Math.random() * 400);
   }
   document.addEventListener("visibilitychange", () => { if (!document.hidden && sahne === "oda") yokla(); });
 
@@ -953,7 +957,7 @@
       const ad = g.value.trim().replace(/\s+/g, " ");
       if (!ad) return;
       if (T.oyuncular.some(o => o.ad.toLocaleLowerCase("tr") === ad.toLocaleLowerCase("tr"))) { bildir("Bu isim zaten var"); g.select(); return; }
-      if (T.oyuncular.length >= 16) { bildir("En çok 16 oyuncu"); return; }
+      if (T.oyuncular.length >= 30) { bildir("En çok 30 oyuncu"); return; }
       T.oyuncular.push({ ad, puan: 0, kandirma: 0, bilme: 0 });
       tKaydet(); tListeGuncelle();
       g.value = ""; g.focus();

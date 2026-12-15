@@ -1,6 +1,9 @@
 <?php
 // 1 Doğru 2 Yanlış — oda (çok telefonlu) oyun sunucusu.
-// Oda durumu tek JSON satırında; yazmalar iyimser kilitle (surum) yapılır.
+// Asıl kayıt MySQL'de, oda başına tek JSON satırı; yazmalar satır kilidiyle (SELECT ... FOR UPDATE) sıraya girer.
+// Sunucuyu yormamak için: telefonların 2 sn'lik yoklamaları veritabanına hiç gitmez. Her yazmadan sonra oda durumu
+// web kökü dışındaki önbellek dosyasına da yazılır (~/.optona/dy-onbellek/KOD.json); yoklama onu okur, telefonun elindeki
+// sürüm aynıysa yalnızca {"ayni":true} döner. Çevrimiçi bilgisi de dosya zaman damgasıdır (KOD.g/<oyuncu>).
 // Bağlantı ayarı web kökünün dışında: ~/.optona/db.php (contact.php ile aynı).
 
 declare(strict_types=1);
@@ -11,11 +14,31 @@ header('Cache-Control: no-store');
 
 const CEVRIMICI_SN = 20;       // bu kadar saniye görülmeyen oyuncu çevrimdışı sayılır
 const ODA_OMRU_SN = 86400;     // bu kadar süre dokunulmayan oda silinir
-const EN_COK_OYUNCU = 16;
+const EN_COK_OYUNCU = 30;
+const GORULME_YAZ_SN = 5;      // çevrimiçi kaydı en çok bu sıklıkta yazılır (yük azaltma)
+
+$BASLA = hrtime(true);
+
+// Sorgu sayan PDO: her yanıtta X-Sorgu başlığıyla ölçülebilsin
+class SayacliPDO extends PDO
+{
+    public int $sayi = 0;
+    public function prepare(string $query, array $options = []): PDOStatement|false { $this->sayi++; return parent::prepare($query, $options); }
+    public function exec(string $statement): int|false { $this->sayi++; return parent::exec($statement); }
+    public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
+    {
+        $this->sayi++;
+        return $fetchMode === null ? parent::query($query) : parent::query($query, $fetchMode, ...$fetchModeArgs);
+    }
+}
+$DB = null;
 
 function cevap(int $kod, array $govde): never
 {
+    global $BASLA, $DB;
     http_response_code($kod);
+    header('X-Sure-Ms: ' . round((hrtime(true) - $BASLA) / 1e6, 2));
+    header('X-Sorgu: ' . ($DB ? $DB->sayi : 0));
     echo json_encode($govde, JSON_UNESCAPED_UNICODE);
     exit;
 }
@@ -23,29 +46,69 @@ function hata(string $mesaj, int $kod = 400): never { cevap($kod, ['hata' => $me
 
 function db(): PDO
 {
-    static $db = null;
-    if ($db) return $db;
+    global $DB;
+    if ($DB) return $DB;
     $cfg = require dirname(__DIR__, 2) . '/.optona/db.php';
-    $db = new PDO($cfg['dsn'], $cfg['user'] ?? null, $cfg['pass'] ?? null, [
+    $DB = new SayacliPDO($cfg['dsn'], $cfg['user'] ?? null, $cfg['pass'] ?? null, [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_EMULATE_PREPARES => false,
     ]);
-    // Durum JSON'u \uXXXX kaçışlı (ASCII) saklanır; bağlantı karakter setinden etkilenmez.
-    if ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql') $db->exec('SET NAMES utf8mb4');
+    return $DB;
+}
+
+// ---- Önbellek (yoklamalar için; asıl kayıt veritabanında) ----
+function onbellekDizin(): string
+{
+    $d = dirname(__DIR__, 2) . '/.optona/dy-onbellek';
+    if (!is_dir($d)) @mkdir($d, 0700, true);
+    return $d;
+}
+function onbellekYaz(string $kod, array $d, int $surum): void
+{
+    $f = onbellekDizin() . "/$kod.json";
+    $gecici = $f . '.' . getmypid() . '.' . random_int(0, 99999) . '.tmp';
+    if (@file_put_contents($gecici, json_encode(['s' => $surum, 'd' => $d])) !== false) @rename($gecici, $f);
+}
+function onbellekOku(string $kod): ?array
+{
+    $j = @file_get_contents(onbellekDizin() . "/$kod.json");
+    if ($j === false) return null;
+    $v = json_decode($j, true);
+    return is_array($v) && isset($v['d']) ? [$v['d'], (int)$v['s']] : null;
+}
+// Bir günden eski önbellek ve çevrimiçi dosyalarını temizle (yalnızca oda kurulurken çalışır)
+function onbellekTemizle(): void
+{
+    $sinir = time() - ODA_OMRU_SN;
+    $dizin = onbellekDizin();
+    foreach (array_slice(glob("$dizin/*.json") ?: [], 0, 500) as $f) if (@filemtime($f) < $sinir) @unlink($f);
+    foreach (array_slice(glob("$dizin/*.tmp") ?: [], 0, 100) as $f) if (@filemtime($f) < time() - 600) @unlink($f);
+    foreach (array_slice(glob("$dizin/*.g", GLOB_ONLYDIR) ?: [], 0, 200) as $g) {
+        $dosyalar = glob("$g/*") ?: [];
+        $yeni = false;
+        foreach ($dosyalar as $f) if (@filemtime($f) >= $sinir) { $yeni = true; break; }
+        if (!$yeni) { foreach ($dosyalar as $f) @unlink($f); @rmdir($g); }
+    }
+}
+
+// Tablolar yalnızca oda kurulurken denetlenir (her yoklamada fazladan sorgu olmasın).
+// Durum JSON'u \uXXXX kaçışlı (ASCII) saklanır; bağlantı karakter setinden etkilenmez.
+function tablolariKur(): void
+{
+    $db = db();
     $db->exec("CREATE TABLE IF NOT EXISTS dy_odalar (
         kod VARCHAR(8) NOT NULL PRIMARY KEY,
         durum MEDIUMTEXT NOT NULL,
         surum INT NOT NULL DEFAULT 0,
         guncel INT NOT NULL,
         ip VARCHAR(45) NOT NULL DEFAULT ''
-    )");
-    $db->exec("CREATE TABLE IF NOT EXISTS dy_gorulme (
-        kod VARCHAR(8) NOT NULL,
-        oyuncu VARCHAR(12) NOT NULL,
-        son INT NOT NULL,
-        PRIMARY KEY (kod, oyuncu)
-    )");
-    return $db;
+    ) ENGINE=InnoDB");
+    // Satır kilidi için InnoDB şart; eski tablo başka motordaysa çevir.
+    foreach (['dy_odalar'] as $tablo) {
+        $q = $db->query("SHOW TABLE STATUS LIKE '$tablo'");
+        $r = $q ? $q->fetch(PDO::FETCH_ASSOC) : null;
+        if ($r && strcasecmp((string)$r['Engine'], 'InnoDB') !== 0) $db->exec("ALTER TABLE $tablo ENGINE=InnoDB");
+    }
 }
 
 function rastgele(int $uz, string $harfler): string
@@ -67,44 +130,67 @@ function temizAd($ad): string
     return $ad;
 }
 
+// Önce önbellekten, yoksa veritabanından okur (ve önbelleği doldurur).
 function odaOku(string $kod): array
 {
+    $c = onbellekOku($kod);
+    if ($c) return $c;
     $q = db()->prepare('SELECT durum, surum FROM dy_odalar WHERE kod = ?');
     $q->execute([$kod]);
     $r = $q->fetch(PDO::FETCH_ASSOC);
     if (!$r) hata('Oda bulunamadı. Kodu kontrol et ya da yeni oda kur.', 404);
-    return [json_decode($r['durum'], true), (int)$r['surum']];
+    $d = json_decode($r['durum'], true);
+    onbellekYaz($kod, $d, (int)$r['surum']);
+    return [$d, (int)$r['surum']];
 }
 
-// Odayı oku, $fn ile değiştir, sürüm tutuyorsa yaz; çakışırsa birkaç kez yeniden dene.
+// Odayı kilitleyerek oku, $fn ile değiştir, yaz. Aynı odaya gelen yazmalar sırayla işlenir;
+// 30 kişi aynı anda oy verse de hiçbiri kaybolmaz. $fn içinde hata() çağrılırsa bağlantı kapanır, işlem geri alınır.
+// Dönüş: [durum, $fn sonucu, yeni sürüm]
 function odaDegistir(string $kod, callable $fn): array
 {
-    for ($deneme = 0; $deneme < 6; $deneme++) {
-        [$d, $surum] = odaOku($kod);
-        $sonuc = $fn($d);
-        $q = db()->prepare('UPDATE dy_odalar SET durum = ?, surum = surum + 1, guncel = ? WHERE kod = ? AND surum = ?');
-        $q->execute([json_encode($d), time(), $kod, $surum]);
-        if ($q->rowCount() === 1) return [$d, $sonuc];
-        usleep(random_int(20000, 80000));
+    $db = db();
+    for ($deneme = 0; $deneme < 5; $deneme++) {
+        try {
+            $db->beginTransaction();
+            $q = $db->prepare('SELECT durum, surum FROM dy_odalar WHERE kod = ? FOR UPDATE');
+            $q->execute([$kod]);
+            $r = $q->fetch(PDO::FETCH_ASSOC);
+            if (!$r) { $db->rollBack(); hata('Oda bulunamadı. Kodu kontrol et ya da yeni oda kur.', 404); }
+            $d = json_decode($r['durum'], true);
+            $sonuc = $fn($d);
+            $db->prepare('UPDATE dy_odalar SET durum = ?, surum = surum + 1, guncel = ? WHERE kod = ?')
+               ->execute([json_encode($d), time(), $kod]);
+            // Kilit elimizdeyken önbelleği yaz: sıralama veritabanıyla aynı kalır
+            onbellekYaz($kod, $d, (int)$r['surum'] + 1);
+            $db->commit();
+            return [$d, $sonuc, (int)$r['surum'] + 1];
+        } catch (PDOException $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            $kilit = in_array((int)($e->errorInfo[1] ?? 0), [1205, 1213], true);   // kilit bekleme / kilitlenme
+            if (!$kilit) throw $e;
+            usleep(random_int(30000, 120000));
+        }
     }
     hata('Sunucu meşgul, tekrar dene.', 503);
 }
 
-function gorulmeYaz(string $kod, string $id): void
+// Çevrimiçi kaydı: son yazılan GORULME_YAZ_SN'den eskiyse yazar. $gor verilirse ona bakar.
+function gorulmeYaz(string $kod, string $id, ?array $gor = null): void
 {
-    $q = db()->prepare('UPDATE dy_gorulme SET son = ? WHERE kod = ? AND oyuncu = ?');
-    $q->execute([time(), $kod, $id]);
-    if ($q->rowCount() === 0) {
-        try {
-            db()->prepare('INSERT INTO dy_gorulme (kod, oyuncu, son) VALUES (?, ?, ?)')->execute([$kod, $id, time()]);
-        } catch (PDOException $e) { /* aynı anda eklendi */ }
-    }
+    if (!preg_match('/^o[a-z0-9]{7}$/', $id)) return;
+    $dizin = onbellekDizin() . "/$kod.g";
+    $f = "$dizin/$id";
+    $son = $gor[$id] ?? @filemtime($f);
+    if ($son !== false && $son !== null && time() - (int)$son < GORULME_YAZ_SN) return;
+    if (!is_dir($dizin)) @mkdir($dizin, 0700, true);
+    @touch($f);
 }
 function gorulmeler(string $kod): array
 {
-    $q = db()->prepare('SELECT oyuncu, son FROM dy_gorulme WHERE kod = ?');
-    $q->execute([$kod]);
-    return $q->fetchAll(PDO::FETCH_KEY_PAIR);
+    $sonuc = [];
+    foreach (glob(onbellekDizin() . "/$kod.g/o*") ?: [] as $f) $sonuc[basename($f)] = (int)@filemtime($f);
+    return $sonuc;
 }
 
 // ---- Oyun kuralları ----
@@ -187,9 +273,9 @@ function acikla(array &$d): void
 }
 
 // Oyuncuya gösterilecek görünüm (gizli bilgiler süzülür).
-function gorunum(array $d, string $benId, string $kod, int $surum): array
+function gorunum(array $d, string $benId, string $kod, int $surum, ?array $gor = null): array
 {
-    $gor = gorulmeler($kod);
+    $gor = $gor ?? gorulmeler($kod);
     $simdi = time();
     $anlatan = in_array($d['asama'], ['yaz', 'oyla', 'sonuc'], true) ? anlatanId($d) : null;
     $oy = oylarDizi($d);
@@ -239,9 +325,10 @@ $ip = substr((string)($_SERVER['REMOTE_ADDR'] ?? ''), 0, 45);
 
 try {
     if ($is === 'olustur') {
+        tablolariKur();
         $db = db();
         $db->prepare('DELETE FROM dy_odalar WHERE guncel < ?')->execute([time() - ODA_OMRU_SN]);
-        $db->prepare('DELETE FROM dy_gorulme WHERE son < ?')->execute([time() - ODA_OMRU_SN]);
+        onbellekTemizle();
         $q = $db->prepare('SELECT COUNT(*) FROM dy_odalar WHERE ip = ? AND guncel > ?');
         $q->execute([$ip, time() - 3600]);
         if ((int)$q->fetchColumn() >= 30) hata('Çok fazla oda kuruldu, biraz sonra dene.', 429);
@@ -262,6 +349,7 @@ try {
             try {
                 $db->prepare('INSERT INTO dy_odalar (kod, durum, surum, guncel, ip) VALUES (?, ?, 0, ?, ?)')
                    ->execute([$kod, json_encode($d), time(), $ip]);
+                onbellekYaz($kod, $d, 0);
                 gorulmeYaz($kod, $id);
                 cevap(200, ['kod' => $kod, 'tok' => $token, 'gorunum' => gorunum($d, $id, $kod, 0)]);
             } catch (PDOException $e) { /* kod çakıştı, yenisini dene */ }
@@ -273,7 +361,7 @@ try {
 
     if ($is === 'katil') {
         $ad = temizAd($girdi['ad'] ?? '');
-        [$d, $sonuc] = odaDegistir($kod, function (array &$d) use ($ad, $tok) {
+        [$d, $sonuc, $surum] = odaDegistir($kod, function (array &$d) use ($ad, $tok) {
             $d['bekleyenler'] = $d['bekleyenler'] ?? [];
             // Aynı cihaz yeniden katılıyorsa (token) eski kaydı ver
             if ($tok !== '') {
@@ -298,27 +386,31 @@ try {
         });
         [$id, $t] = $sonuc;
         gorulmeYaz($kod, $id);
-        [$d, $surum] = odaOku($kod);
         cevap(200, ['kod' => $kod, 'tok' => $t, 'gorunum' => gorunum($d, $id, $kod, $surum)]);
     }
 
     if ($is === 'durum') {
         [$d, $surum] = odaOku($kod);
         [, $ben] = kimlik($d, $tok);
-        gorulmeYaz($kod, $ben['id']);
-        // Yönetici uzun süredir yoksa yöneticiliği isteyen çevrimiçi oyuncuya ver.
+        // Telefonun elindeki sürüm güncelse veritabanına da gitmeden kısa yanıt ver
+        if (isset($girdi['surum']) && (int)$girdi['surum'] === $surum) {
+            gorulmeYaz($kod, $ben['id']);
+            cevap(200, ['ayni' => true]);
+        }
         $gor = gorulmeler($kod);
+        gorulmeYaz($kod, $ben['id'], $gor);
+        $gor[$ben['id']] = time();
+        // Yönetici uzun süredir yoksa yöneticiliği isteyen çevrimiçi oyuncuya ver.
         $yon = $d['yonetici'];
         $yonYok = ayrildiMi($d, $yon) || !isset($gor[$yon]) || time() - (int)$gor[$yon] > 120;
         if ($yonYok && $yon !== $ben['id'] && empty($ben['ayrildi']) && empty($ben['bekleyen'])) {
-            [$d] = odaDegistir($kod, function (array &$d) use ($ben, $yon) { if ($d['yonetici'] === $yon) $d['yonetici'] = $ben['id']; });
-            [$d, $surum] = odaOku($kod);
+            [$d, , $surum] = odaDegistir($kod, function (array &$d) use ($ben, $yon) { if ($d['yonetici'] === $yon) $d['yonetici'] = $ben['id']; });
         }
-        cevap(200, ['gorunum' => gorunum($d, $ben['id'], $kod, $surum)]);
+        cevap(200, ['gorunum' => gorunum($d, $ben['id'], $kod, $surum, $gor)]);
     }
 
     // Değiştiren işlemler
-    [$d, $benId] = odaDegistir($kod, function (array &$d) use ($is, $tok, $girdi) {
+    [$d, $benId, $surum] = odaDegistir($kod, function (array &$d) use ($is, $tok, $girdi) {
         [$bi, $ben] = kimlik($d, $tok);
         $benId = $ben['id'];
         $yonetici = $d['yonetici'] === $benId;
@@ -477,7 +569,6 @@ try {
         }
         return $benId;
     });
-    [$d, $surum] = odaOku($kod);
     cevap(200, ['gorunum' => gorunum($d, $benId, $kod, $surum)]);
 } catch (PDOException $e) {
     error_log('dogruyanlis: ' . $e->getMessage());
