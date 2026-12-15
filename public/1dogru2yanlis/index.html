@@ -633,6 +633,9 @@
     catch (e) { bildir(e.message, 3500); if (dugme && document.body.contains(dugme)) dugme.disabled = false; return false; }
   }
 
+  // Aynı anahtarlı ekran yeniden çizilmez (anlatanın yazdıkları korunsun diye). Tek yerde hesaplanır.
+  const ekranAnahtari = asama => [asama, V.sira, V.anlatan === V.ben, !!V.bekliyor].join("|");
+
   function gorunumAl(v) {
     if (!v || sahne !== "oda") return;
     const j = JSON.stringify(v);
@@ -648,11 +651,15 @@
     }
     if (onceki && onceki.bekliyor && !V.bekliyor) bildir("🎉 Katılma isteğin kabul edildi!", 3000);
     istekleriBildir();
-    const yeniAnahtar = [V.asama, V.sira, V.anlatan === V.ben, V.bekliyor].join("|");
+    const yeniAnahtar = ekranAnahtari(V.asama);
     // Anlatan yazarken ekranı tazeleme: yazdıkları silinmesin; yalnızca katılma isteklerini güncelle
     if (yeniAnahtar === anahtar && V.asama === "yaz" && V.anlatan === V.ben) {
       const alan = document.getElementById("bekleyenAlan");
       if (alan) alan.innerHTML = bekleyenHtml();
+      const sayac = document.getElementById("odaSayac");   // biri katılınca toplam anlatım değişir
+      if (sayac) sayac.textContent = ` · ${Math.min(V.sira + 1, V.toplam)}/${V.toplam}`;
+      const cubuk = document.querySelector(".ilerleme div");
+      if (cubuk) cubuk.style.width = Math.round(V.sira / V.toplam * 100) + "%";
       return;
     }
     const asamaDegisti = !onceki || onceki.asama !== V.asama || onceki.sira !== V.sira || onceki.bekliyor !== V.bekliyor;
@@ -668,7 +675,7 @@
 
   function odaUstBar() {
     const sayac = V.asama === "lobi" || V.asama === "bitti" ? "" : ` · ${Math.min(V.sira + 1, V.toplam)}/${V.toplam}`;
-    return `<div class="ust-bar"><span>Oda <b style="color:var(--vurgu);letter-spacing:.1em">${esc(V.kod)}</b>${sayac}</span>
+    return `<div class="ust-bar"><span>Oda <b style="color:var(--vurgu);letter-spacing:.1em">${esc(V.kod)}</b><span id="odaSayac">${sayac}</span></span>
       <button data-is="oMenu">☰ Menü</button></div>
       ${sayac ? `<div class="ilerleme"><div style="width:${Math.round(V.sira / V.toplam * 100)}%"></div></div>` : ""}
       <div id="bekleyenAlan">${bekleyenHtml()}</div>`;
@@ -903,14 +910,14 @@
         const h = formHatasi(V.kural, V.mod, c, taslak.hedef);
         if (h) { document.querySelector("[data-uyari]").textContent = h; return true; }
         anahtar = "";   // gönderince ekran yenilensin
-        if (!(await eylem("yaz", { cumleler: c, hedef: taslak.hedef }, b))) anahtar = [V.asama, V.sira, true].join("|");
+        if (!(await eylem("yaz", { cumleler: c, hedef: taslak.hedef }, b))) anahtar = ekranAnahtari(V.asama);
         return true;
       }
       case "oGeriAl": {
         // Gösterim sırasından anlatanın yazdığı sıraya çevir (numaralar[s] = giriş sırası + 1)
         const geri = { cumleler: ["", "", ""], hedef: V.numaralar[V.hedefS] - 1 };
         if (V.mod === "yaz") V.numaralar.forEach((n, s) => { geri.cumleler[n - 1] = V.cumleler[s]; });
-        taslak = { ...geri, anahtar: ["yaz", V.sira, true].join("|"), kod: V.kod }; yaz("dy-taslak", taslak);
+        taslak = { ...geri, anahtar: ekranAnahtari("yaz"), kod: V.kod }; yaz("dy-taslak", taslak);
         await eylem("geriAl", {}, b);
         return true;
       }
