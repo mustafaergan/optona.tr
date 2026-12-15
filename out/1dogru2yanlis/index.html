@@ -588,15 +588,28 @@
   let yoklamaSayisi = 0;
   let taslak = { cumleler: ["", "", ""], hedef: null, anahtar: "" };   // anlatanın yazdıkları (ekran tazelenince kaybolmasın)
 
-  async function api(is, veri = {}) {
-    let r;
-    try {
-      r = await fetch(API, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ is, kod: O?.kod, tok: O?.tok, ...veri }) });
-    } catch (e) { throw new Error("Sunucuya ulaşılamadı. İnternetini kontrol et."); }
-    const j = await r.json().catch(() => ({ hata: "Sunucudan beklenmedik yanıt." }));
-    if (!r.ok || j.hata) { const e = new Error(j.hata || "Bir hata oldu."); e.kod = r.status; throw e; }
-    return j;
+  // Sunucu isteği. Ağ hatası ya da 502/503/504'te kendiliğinden yeniden dener (kalabalık Wi-Fi'da bağlantı düşebilir).
+  // Yeniden denemede gelen 409, ilk denemenin aslında işlendiği anlamına gelebilir: hata sayılmaz, {yenile:true} döner.
+  async function api(is, veri = {}, tekrarli = true) {
+    const deneme = tekrarli ? 4 : 1;
+    for (let i = 0; i < deneme; i++) {
+      if (i > 0) await new Promise(r => setTimeout(r, 400 * i * (1 + Math.random())));
+      let r;
+      try {
+        // Takılan bağlantıyı 5 sn'de bırak, yeniden dene (eski tarayıcıda zaman aşımı yoksa bekler)
+        const sinyal = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(tekrarli ? 5000 : 8000) : undefined;
+        r = await fetch(API, { method: "POST", headers: { "Content-Type": "application/json" }, signal: sinyal,
+          body: JSON.stringify({ is, kod: O?.kod, tok: O?.tok, ...veri }) });
+      } catch (e) {
+        if (i < deneme - 1) continue;
+        throw new Error("Sunucuya ulaşılamadı. İnternetini kontrol et.");
+      }
+      if ([502, 503, 504].includes(r.status) && i < deneme - 1) continue;
+      const j = await r.json().catch(() => ({ hata: "Sunucudan beklenmedik yanıt." }));
+      if (r.status === 409 && i > 0 && is !== "katil") return { yenile: true };
+      if (!r.ok || j.hata) { const e = new Error(j.hata || "Bir hata oldu."); e.kod = r.status; throw e; }
+      return j;
+    }
   }
 
   function odaDurdur() { clearTimeout(zamanlayici); zamanlayici = null; baglantiGoster(false); }
@@ -616,7 +629,7 @@
         // Elimizdeki sürümü gönder: değişiklik yoksa sunucu kısa yanıt verir (veritabanına gitmez).
         // Her 5. yoklamada tam görünüm istenir; çevrimiçi noktaları güncel kalsın.
         yoklamaSayisi++;
-        const j = await api("durum", V && yoklamaSayisi % 5 ? { surum: V.surum } : {});
+        const j = await api("durum", V && yoklamaSayisi % 5 ? { surum: V.surum } : {}, false);
         hataSayisi = 0; baglantiGoster(false);
         if (O && Date.now() - (O.zaman || 0) > 30000) { O.zaman = Date.now(); yaz(ODA_KAYIT, O); }   // yenilenirse odaya dönmek için
         if (!j.ayni) gorunumAl(j.gorunum);
@@ -633,7 +646,11 @@
 
   async function eylem(is, veri, dugme) {
     if (dugme) dugme.disabled = true;
-    try { const j = await api(is, veri); gorunumAl(j.gorunum); return true; }
+    try {
+      const j = await api(is, veri);
+      if (j.yenile) { vJson = ""; yokla(); } else gorunumAl(j.gorunum);
+      return true;
+    }
     catch (e) { bildir(e.message, 3500); if (dugme && document.body.contains(dugme)) dugme.disabled = false; return false; }
   }
 
@@ -928,7 +945,10 @@
       case "oOy": {
         const s = +b.dataset.s;
         document.querySelectorAll(".ifade").forEach((x, i) => x.classList.toggle("secili", i === s));
-        eylem("oy", { s });
+        // Oy gidemezse seçimi geri al: kişi oy verdiğini sanmasın
+        if (!(await eylem("oy", { s })) && V) {
+          document.querySelectorAll(".ifade").forEach((x, i) => x.classList.toggle("secili", i === V.benimOyum));
+        }
         return true;
       }
       case "oAc": eylem("ac", {}, b); return true;
