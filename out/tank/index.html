@@ -8,17 +8,17 @@
 <meta name="theme-color" content="#14150f">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-html,body{height:100%;background:#14150f;color:#eee;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+html,body{height:100%;background:#14150f;color:#eee;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none;overscroll-behavior:none}
 body{display:flex;align-items:center;justify-content:center}
 @media (orientation:portrait){body{align-items:flex-start}}
-canvas{display:block;background:#1d1e16}
-.ov{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(10,11,7,.82);padding:16px;overflow:auto;z-index:5}
+canvas{display:block;background:#1d1e16;touch-action:none}
+.ov{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(10,11,7,.82);padding:16px;overflow-y:auto;overflow-x:hidden;touch-action:pan-y;overscroll-behavior:contain;z-index:5}
 .ov.on{display:flex}
 .card{width:min(560px,100%);text-align:center;margin:auto}
 h1{font-size:clamp(34px,8vw,60px);letter-spacing:2px;color:#f2c14e;text-shadow:0 3px 0 #6b4a12}
 h2{font-size:clamp(24px,6vw,40px);color:#f2c14e;margin-bottom:8px}
 .sub{color:#b9b8a6;margin:6px 0 20px}
-.btns{display:grid;gap:10px}
+.btns{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
 button{font:inherit;cursor:pointer;border:0;border-radius:10px;color:#14150f;background:#f2c14e;padding:14px 16px;font-weight:700;font-size:18px}
 button small{display:block;font-weight:500;font-size:13px;opacity:.75;margin-top:2px}
 button:hover,button:focus-visible{background:#ffd76a;outline:none}
@@ -40,10 +40,20 @@ body.touch.play #joy{display:block}
 body.touch.play #fire{display:flex}
 .touchnote{display:none;margin-top:10px;font-size:13px;color:#8f8e7d}
 body.touch .touchnote{display:block}
-.row{display:flex;gap:10px}
-.row input{flex:1;min-width:0;font:inherit;font-size:22px;font-weight:700;letter-spacing:6px;text-align:center;text-transform:uppercase;border-radius:10px;border:2px solid #4a4b3c;background:#1f2018;color:#fff;padding:10px;-webkit-user-select:text;user-select:text}
+.row{display:flex;gap:10px;min-width:0}
+.row input{flex:1 1 0;width:0;min-width:0;font:inherit;font-size:22px;font-weight:700;letter-spacing:6px;text-align:center;text-transform:uppercase;border-radius:10px;border:2px solid #4a4b3c;background:#1f2018;color:#fff;padding:10px;-webkit-user-select:text;user-select:text}
 .row input:focus{outline:none;border-color:#f2c14e}
 .row button{flex:0 0 auto;padding-left:26px;padding-right:26px}
+body.touch .keys{display:none}
+body.play{touch-action:none}
+@media (orientation:portrait){#top{top:calc(100vw * 680 / 960 + 8px)}}
+@media (max-height:520px){
+  .ov{align-items:flex-start;padding:10px}
+  h1{font-size:30px}h2{font-size:24px}.sub{margin:2px 0 10px;font-size:14px}
+  #menu .btns{grid-template-columns:repeat(2,minmax(0,1fr))}
+  button{padding:10px 12px;font-size:16px}
+  #kodBig{font-size:44px;margin:0}
+}
 #kodBig{font-size:clamp(48px,14vw,84px);font-weight:800;letter-spacing:10px;color:#fff;margin:4px 0 6px}
 #link{color:#f2c14e;word-break:break-all;-webkit-user-select:text;user-select:text}
 #netB p{color:#b9b8a6;margin-bottom:14px;line-height:1.6}
@@ -128,6 +138,7 @@ const COLORS=['#5fd35f','#4aa8ff'];
 const WS_URL=/^(localhost|127\.0\.0\.1)$/.test(location.hostname)?'ws://'+location.hostname+':8166/ws':'wss://tank.optona.tr/ws';
 const net={ws:null,role:null,rin:{turn:0,move:0,fire:false,jx:0,jy:0},sendT:0,lastT:0,kod:''};
 const me=()=>net.role==='guest'?1:0;
+const NOIN={turn:0,move:0,fire:false,jx:0,jy:0};
 const NAMES=['Yeşil','Mavi'];
 
 let scale=1;
@@ -258,7 +269,7 @@ function start(mode){
   audioOn();
   Object.assign(G,{state:'play',mode,tanks:[],bullets:[],parts:[],pows:[],score:0,wave:0,queue:[],waveT:0,
     lives:[3,3],respawn:[0,0],duel:[0,0],round:0,roundT:0,freeze:0,shake:0,time:0,powT:6,bannerT:0,ev:[]});
-  net.rin={turn:0,move:0,fire:false,jx:0,jy:0};net.sendT=0;
+  net.rin=NOIN;net.rinT=-9;net.sendT=0;
   if(mode==='duel')newRound();
   else{genMap();for(let i=0;i<nPlayers();i++)spawnPlayer(i,2);nextWave();}
   ui();
@@ -286,11 +297,13 @@ const joy={x:0,y:0,fire:false};
     if(m>1){x/=m;y/=m}
     joy.x=x;joy.y=y;k.style.transform=`translate(${x*R*0.6}px,${y*R*0.6}px)`;
   };
-  const end=()=>{joy.x=joy.y=0;k.style.transform=''};
-  j.addEventListener('pointerdown',e=>{e.preventDefault();j.setPointerCapture(e.pointerId);mv(e)});
-  j.addEventListener('pointermove',e=>{if(j.hasPointerCapture(e.pointerId))mv(e)});
+  const end=()=>{jid=null;joy.x=joy.y=0;k.style.transform=''};
+  const cap=(el,e)=>{try{el.setPointerCapture(e.pointerId)}catch(x){}};
+  let jid=null;
+  j.addEventListener('pointerdown',e=>{e.preventDefault();jid=e.pointerId;cap(j,e);mv(e)});
+  j.addEventListener('pointermove',e=>{if(e.pointerId===jid)mv(e)});
   j.addEventListener('pointerup',end);j.addEventListener('pointercancel',end);
-  f.addEventListener('pointerdown',e=>{e.preventDefault();f.setPointerCapture(e.pointerId);joy.fire=true});
+  f.addEventListener('pointerdown',e=>{e.preventDefault();joy.fire=true;cap(f,e)});
   f.addEventListener('pointerup',()=>joy.fire=false);f.addEventListener('pointercancel',()=>joy.fire=false);
   const touch=()=>document.body.classList.add('touch');
   if(window.matchMedia&&matchMedia('(pointer:coarse)').matches)touch();
@@ -434,7 +447,7 @@ function readLocal(k1,k2,joyOn){
 }
 function playerInput(t,dt){
   const i=t.player,solo=G.mode==='solo';
-  const inp=net.role==='host'?(i===0?readLocal(true,true,true):net.rin):readLocal(i===0,i===1||solo,i===0);
+  const inp=net.role==='host'?(i===0?readLocal(true,true,true):(G.time-net.rinT<0.6?net.rin:NOIN)):readLocal(i===0,i===1||solo,i===0);
   const jm=Math.hypot(inp.jx,inp.jy);
   if(jm>0.25)steer(t,dt,Math.atan2(inp.jy,inp.jx),Math.min(1,jm*1.2));
   else drive(t,dt,inp.turn,inp.move);
@@ -693,6 +706,7 @@ function netClose(){
 function netLost(msg){
   const was=net.role;netClose();
   if(G.state==='net'){netView(false);netMsg(msg);}
+  else if(was&&G.state==='over'){$('bAgain').style.display='none';} // maç bitmişti: sonuç ekranı kalsın
   else if(was){
     $('resT').textContent='Oyun sona erdi';$('resT').style.color='';$('res').textContent=msg;
     $('bAgain').style.display='none';setState('over');
@@ -711,6 +725,7 @@ function netOpen(first){
   w.onclose=()=>{if(net.ws===w)netLost(net.role?'Bağlantı koptu.':'Sunucuya bağlanılamadı.')};
 }
 function netCtl(m){
+  if(net.role&&m.t!=='ayrildi')return; // eşleştikten sonra karşı taraftan gelen sahte denetim mesajları
   if(m.t==='oda'){
     net.kod=String(m.kod);$('kodBig').textContent=net.kod;
     $('link').textContent=location.origin+location.pathname+'?oda='+net.kod;
@@ -732,29 +747,30 @@ function snap(){
     G.duel,G.bannerT>0?[G.banner,r1(G.bannerT)]:0,ev]);
 }
 function applySnap(m){
-  const old=G.tanks,nt=[];
-  for(const a of m[1]){
+  if(!Array.isArray(m[1])||!Array.isArray(m[2])||!Array.isArray(m[3])||!Array.isArray(m[4])||!Array.isArray(m[6]))return;
+  const ok=Array.isArray,fn=v=>Number.isFinite(+v)?+v:0,old=G.tanks,nt=[];
+  for(const a of m[1].filter(ok).slice(0,2)){
     const pl=a[0]?1:0;let t=old.find(o=>o.player===pl);
-    if(!t)t=mkTank({player:pl,team:pl,color:COLORS[pl],maxhp:3,x:+a[1],y:+a[2],a:+a[3]});
-    t.tx=+a[1];t.ty=+a[2];t.ta=+a[3];t.hp=a[4]|0;t.shield=+a[5]||0;t.rapid=a[6]?1:0;if(a[7])t.flash=0.1;t.tread=+a[8]||0;
+    if(!t)t=mkTank({player:pl,team:pl,color:COLORS[pl],maxhp:3,x:fn(a[1]),y:fn(a[2]),a:fn(a[3])});
+    t.tx=fn(a[1]);t.ty=fn(a[2]);t.ta=fn(a[3]);t.hp=clamp(a[4]|0,0,3);t.shield=fn(a[5]);t.rapid=a[6]?1:0;if(a[7])t.flash=0.1;t.tread=fn(a[8]);
     nt.push(t);
   }
   G.tanks=nt;
-  G.bullets=m[2].map(b=>({x:+b[0],y:+b[1],vx:+b[2],vy:+b[3],owner:{player:b[4]?1:0}}));
-  G.pows=m[3].map(p=>({x:+p[0],y:+p[1],type:PT[p[2]]||'life',life:+p[3]||0}));
+  G.bullets=m[2].filter(ok).slice(0,40).map(b=>({x:fn(b[0]),y:fn(b[1]),vx:fn(b[2]),vy:fn(b[3]),owner:{player:b[4]?1:0}}));
+  G.pows=m[3].filter(ok).slice(0,8).map(p=>({x:fn(p[0]),y:fn(p[1]),type:PT[p[2]]||'life',life:fn(p[3])}));
   G.duel=[m[4][0]|0,m[4][1]|0];
-  if(m[5]){G.banner=String(m[5][0]).slice(0,40);G.bannerT=+m[5][1]||0;}
-  for(const e of m[6]){
+  if(m[5]){G.banner=String(m[5][0]).slice(0,40);G.bannerT=clamp(fn(m[5][1]),0,5);}
+  for(const e of m[6].filter(ok).slice(0,200)){
     if(e[0]==='b'){const i=e[1]|0;breakAt(i%COLS,Math.floor(i/COLS));}
-    else if(e[0]==='p')spark(+e[1],+e[2],String(e[3]).slice(0,9),Math.min(12,e[4]|0));
-    else if(e[0]==='k')boom({x:+e[1],y:+e[2],color:String(e[3]).slice(0,9),player:e[4]?0:-1});
+    else if(e[0]==='p')spark(fn(e[1]),fn(e[2]),String(e[3]).slice(0,9),clamp(e[4]|0,0,12));
+    else if(e[0]==='k')boom({x:fn(e[1]),y:fn(e[2]),color:String(e[3]).slice(0,9),player:e[4]?0:-1});
     else if(e[0]==='s'&&Object.prototype.hasOwnProperty.call(sfx,e[1]))sfx[e[1]]();
   }
   net.lastT=G.time;
 }
 function netGame(m){
   if(net.role==='host'){
-    if(m[0]==='i')net.rin={turn:clamp(+m[1]||0,-1,1),move:clamp(+m[2]||0,-1,1),fire:!!m[3],jx:clamp(+m[4]||0,-1,1),jy:clamp(+m[5]||0,-1,1)};
+    if(m[0]==='i'){net.rinT=G.time;net.rin={turn:clamp(+m[1]||0,-1,1),move:clamp(+m[2]||0,-1,1),fire:!!m[3],jx:clamp(+m[4]||0,-1,1),jy:clamp(+m[5]||0,-1,1)};}
     else if(m[0]==='a'&&G.state==='over')start('duel');
   }else if(net.role==='guest'){
     if(m[0]==='h'){
@@ -815,7 +831,7 @@ genMap();ui();
   let k='';try{k=(new URLSearchParams(location.search).get('oda')||'').toUpperCase().replace(/[^A-Z]/g,'').slice(0,4)}catch(e){}
   if(k.length===4){$('kod').value=k;netView(false);netMsg('Odaya girmek için "Katıl" düğmesine bas.');setState('net');}
 })();
-window.__arena={G,update,draw,keys,start,net,tick};
+window.__arena={G,update,draw,keys,start,net,tick,map:()=>map};
 requestAnimationFrame(frame);
 })();
 </script>
