@@ -114,18 +114,35 @@ function oyuncuBul(array $d, string $id): ?int
     foreach ($d['oyuncular'] as $i => $o) if ($o['id'] === $id) return $i;
     return null;
 }
+// Token sahibini bulur. Oyun başladıktan sonra katılmak isteyip onay bekleyenler [-1, kayıt] döner (kayıtta 'bekleyen' => true).
 function kimlik(array $d, string $tok): array
 {
+    if ($tok === '') hata('Bu odada değilsin. Yeniden katıl.', 403);
     foreach ($d['oyuncular'] as $i => $o) if (hash_equals($o['tok'], $tok)) return [$i, $o];
+    foreach ($d['bekleyenler'] ?? [] as $b) {
+        if (!hash_equals($b['tok'], $tok)) continue;
+        if (!empty($b['reddedildi'])) hata('Odayı kuran katılma isteğini kabul etmedi.', 403);
+        return [-1, $b + ['bekleyen' => true]];
+    }
     hata('Bu odada değilsin. Yeniden katıl.', 403);
 }
+function bekleyenler(array $d): array { return array_values(array_filter($d['bekleyenler'] ?? [], fn($b) => empty($b['reddedildi']))); }
 function etkin(array $d): array { return array_values(array_filter($d['oyuncular'], fn($o) => empty($o['ayrildi']))); }
-function anlatanId(array $d): ?string
+// Anlatım sırası düz bir listedir: [{id, tur}], tur = kaçıncı el (0 tabanlı). sira bu listedeki yerdir.
+function anlatanId(array $d): ?string { return $d['anlatimlar'][$d['sira']]['id'] ?? null; }
+function toplamAnlatim(array $d): int { return count($d['anlatimlar'] ?? []); }
+// Sonradan katılanı, şu anki el de dahil kalan her elin sonuna ekler.
+function anlatimlaraEkle(array &$d, string $id): void
 {
-    $n = count($d['sira_listesi']);
-    return $n ? $d['sira_listesi'][$d['sira'] % $n] : null;
+    if (!in_array($d['asama'], ['yaz', 'oyla', 'sonuc'], true)) return;
+    $simdiki = $d['anlatimlar'][$d['sira']]['tur'] ?? 0;
+    for ($el = $simdiki; $el < $d['tur']; $el++) {
+        $son = -1;
+        foreach ($d['anlatimlar'] as $i => $a) if ($a['tur'] === $el) $son = $i;
+        $yer = $son === -1 ? count($d['anlatimlar']) : $son + 1;
+        array_splice($d['anlatimlar'], $yer, 0, [['id' => $id, 'tur' => $el]]);
+    }
 }
-function toplamAnlatim(array $d): int { return count($d['sira_listesi']) * $d['tur']; }
 function ayrildiMi(array $d, string $id): bool
 {
     $i = oyuncuBul($d, $id);
@@ -188,10 +205,20 @@ function gorunum(array $d, string $benId, string $kod, int $surum): array
         'kod' => $kod, 'surum' => $surum, 'ben' => $benId, 'yonetici' => $d['yonetici'],
         'kural' => $d['kural'], 'mod' => $d['mod'], 'tur' => $d['tur'], 'asama' => $d['asama'],
         'sira' => $d['sira'], 'toplam' => toplamAnlatim($d), 'anlatan' => $anlatan,
-        'oyuncular' => $oyuncular, 'siraListesi' => $d['sira_listesi'],
+        'el' => ($d['anlatimlar'][$d['sira']]['tur'] ?? 0) + 1,
+        'oyuncular' => $oyuncular,
         'benimOyum' => $oy[$benId] ?? null,
         'cumleler' => null, 'hedefS' => null,
+        'bekliyor' => false, 'bekleyenler' => [],
     ];
+    $bek = bekleyenler($d);
+    foreach ($bek as $b) if ($b['id'] === $benId) $v['bekliyor'] = true;
+    // Bekleyen biri yalnızca odanın durumunu görür; cümleleri onaylanınca görür.
+    if ($v['bekliyor']) return $v;
+    if ($d['yonetici'] === $benId) $v['bekleyenler'] = array_map(fn($b) => [
+        'id' => $b['id'], 'ad' => $b['ad'],
+        'cevrimici' => isset($gor[$b['id']]) && $simdi - (int)$gor[$b['id']] <= CEVRIMICI_SN,
+    ], $bek);
     if (in_array($d['asama'], ['oyla', 'sonuc'], true)) {
         $v['cumleler'] = $d['mod'] === 'sesli' ? null : array_map(fn($g) => $d['cumleler'][$g], $d['dizilim']);
         $v['numaralar'] = array_map(fn($g) => $g + 1, $d['dizilim']);
@@ -226,7 +253,7 @@ try {
             'kural' => ($girdi['kural'] ?? '') === 'yalan' ? 'yalan' : 'dogru',
             'mod' => ($girdi['mod'] ?? '') === 'sesli' ? 'sesli' : 'yaz',
             'tur' => max(1, min(5, (int)($girdi['tur'] ?? 2))),
-            'asama' => 'lobi', 'sira' => 0, 'sira_listesi' => [], 'yonetici' => $id,
+            'asama' => 'lobi', 'sira' => 0, 'anlatimlar' => [], 'bekleyenler' => [], 'yonetici' => $id,
             'oyuncular' => [['id' => $id, 'tok' => $token, 'ad' => $ad, 'puan' => 0, 'bilme' => 0, 'kandirma' => 0]],
             'cumleler' => null, 'hedef' => null, 'dizilim' => [0, 1, 2], 'oylar' => new stdClass(),
         ];
@@ -247,16 +274,26 @@ try {
     if ($is === 'katil') {
         $ad = temizAd($girdi['ad'] ?? '');
         [$d, $sonuc] = odaDegistir($kod, function (array &$d) use ($ad, $tok) {
-            foreach ($d['oyuncular'] as $o) if ($tok !== '' && hash_equals($o['tok'], $tok)) return [$o['id'], $o['tok']];
-            foreach ($d['oyuncular'] as $o) {
-                if (mb_strtolower($o['ad']) === mb_strtolower($ad) && empty($o['ayrildi']))
-                    hata('Bu isim odada var, başka bir isim yaz.', 409);
+            $d['bekleyenler'] = $d['bekleyenler'] ?? [];
+            // Aynı cihaz yeniden katılıyorsa (token) eski kaydı ver
+            if ($tok !== '') {
+                foreach ($d['oyuncular'] as $o) if (hash_equals($o['tok'], $tok) && empty($o['ayrildi'])) return [$o['id'], $o['tok']];
+                foreach (bekleyenler($d) as $b) if (hash_equals($b['tok'], $tok)) return [$b['id'], $b['tok']];
             }
-            if ($d['asama'] !== 'lobi') hata('Oyun başladı; yeni oyuncu katılamaz. Bitince yeniden oynarken katılabilirsin.', 409);
-            if (count(etkin($d)) >= EN_COK_OYUNCU) hata('Oda dolu.', 409);
+            $kucuk = mb_strtolower($ad, 'UTF-8');
+            foreach (array_merge(etkin($d), bekleyenler($d)) as $o) {
+                if (mb_strtolower($o['ad'], 'UTF-8') === $kucuk) hata('Bu isim odada var, başka bir isim yaz.', 409);
+            }
+            if (count(etkin($d)) + count(bekleyenler($d)) >= EN_COK_OYUNCU) hata('Oda dolu.', 409);
             $id = yeniId();
             $t = yeniToken();
-            $d['oyuncular'][] = ['id' => $id, 'tok' => $t, 'ad' => $ad, 'puan' => 0, 'bilme' => 0, 'kandirma' => 0];
+            if ($d['asama'] === 'lobi') {
+                $d['oyuncular'][] = ['id' => $id, 'tok' => $t, 'ad' => $ad, 'puan' => 0, 'bilme' => 0, 'kandirma' => 0];
+            } else {
+                // Oyun başladıysa (ya da bittiyse) odayı kuranın onayını bekler
+                if (count(bekleyenler($d)) >= 8) hata('Çok fazla katılma isteği var, biraz sonra dene.', 409);
+                $d['bekleyenler'][] = ['id' => $id, 'tok' => $t, 'ad' => $ad, 'zaman' => time()];
+            }
             return [$id, $t];
         });
         [$id, $t] = $sonuc;
@@ -273,7 +310,7 @@ try {
         $gor = gorulmeler($kod);
         $yon = $d['yonetici'];
         $yonYok = ayrildiMi($d, $yon) || !isset($gor[$yon]) || time() - (int)$gor[$yon] > 120;
-        if ($yonYok && $yon !== $ben['id'] && empty($ben['ayrildi'])) {
+        if ($yonYok && $yon !== $ben['id'] && empty($ben['ayrildi']) && empty($ben['bekleyen'])) {
             [$d] = odaDegistir($kod, function (array &$d) use ($ben, $yon) { if ($d['yonetici'] === $yon) $d['yonetici'] = $ben['id']; });
             [$d, $surum] = odaOku($kod);
         }
@@ -287,7 +324,29 @@ try {
         $yonetici = $d['yonetici'] === $benId;
         $anlatan = anlatanId($d);
 
+        // Onay bekleyen yalnızca isteğini geri çekebilir
+        if (!empty($ben['bekleyen'])) {
+            if ($is !== 'ayril') hata('Odayı kuranın onayını bekliyorsun.', 409);
+            $d['bekleyenler'] = array_values(array_filter($d['bekleyenler'], fn($b) => $b['id'] !== $benId));
+            return $benId;
+        }
+
         switch ($is) {
+            case 'kabul':
+            case 'reddet':
+                if (!$yonetici) hata('Katılma isteklerine odayı kuran karar verir.', 403);
+                $bid = (string)($girdi['oyuncu'] ?? '');
+                $bulundu = null;
+                foreach ($d['bekleyenler'] ?? [] as $i => $b) if ($b['id'] === $bid && empty($b['reddedildi'])) $bulundu = $i;
+                if ($bulundu === null) hata('Bu katılma isteği artık yok.', 409);
+                $b = $d['bekleyenler'][$bulundu];
+                if ($is === 'reddet') { $d['bekleyenler'][$bulundu]['reddedildi'] = true; break; }
+                if (count(etkin($d)) >= EN_COK_OYUNCU) hata('Oda dolu.', 409);
+                array_splice($d['bekleyenler'], $bulundu, 1);
+                $d['oyuncular'][] = ['id' => $b['id'], 'tok' => $b['tok'], 'ad' => $b['ad'], 'puan' => 0, 'bilme' => 0, 'kandirma' => 0, 'gec' => true];
+                anlatimlaraEkle($d, $b['id']);
+                break;
+
             case 'ayar':
                 if (!$yonetici) hata('Ayarları yalnızca odayı kuran değiştirebilir.', 403);
                 if ($d['asama'] !== 'lobi' && $d['asama'] !== 'bitti') hata('Oyun sürerken ayar değişmez.', 409);
@@ -328,8 +387,10 @@ try {
                 if (count($d['oyuncular']) < 2) hata('En az 2 oyuncu gerekli.', 409);
                 foreach ($d['oyuncular'] as &$o) { $o['puan'] = 0; $o['bilme'] = 0; $o['kandirma'] = 0; }
                 unset($o);
-                $d['sira_listesi'] = array_map(fn($o) => $o['id'], $d['oyuncular']);
-                shuffle($d['sira_listesi']);
+                $ids = array_map(fn($o) => $o['id'], $d['oyuncular']);
+                shuffle($ids);
+                $d['anlatimlar'] = [];
+                for ($el = 0; $el < $d['tur']; $el++) foreach ($ids as $id) $d['anlatimlar'][] = ['id' => $id, 'tur' => $el];
                 $d['sira'] = 0;
                 anlatimaGec($d);
                 break;
@@ -337,7 +398,7 @@ try {
             case 'yaz':
                 if ($d['asama'] !== 'yaz' || $anlatan !== $benId) hata('Şu an sıra sende değil.', 409);
                 $hedef = (int)($girdi['hedef'] ?? -1);
-                if ($hedef < 0 || $hedef > 2) hata('Hangisinin ' . ($d['kural'] === 'yalan' ? 'yalan' : 'doğru') . ' olduğunu işaretle.');
+                if ($hedef < 0 || $hedef > 2) hata('Hangisinin ' . ($d['kural'] === 'yalan' ? 'yanlış' : 'doğru') . ' olduğunu işaretle.');
                 if ($d['mod'] === 'yaz') {
                     $c = $girdi['cumleler'] ?? null;
                     if (!is_array($c) || count($c) !== 3) hata('Üç cümle gerekli.');
@@ -408,7 +469,7 @@ try {
                 unset($o);
                 $d['asama'] = 'lobi';
                 $d['sira'] = 0;
-                $d['sira_listesi'] = [];
+                $d['anlatimlar'] = [];
                 break;
 
             default:

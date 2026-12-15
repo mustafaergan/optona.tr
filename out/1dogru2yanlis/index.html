@@ -105,6 +105,11 @@
   .oy-satir .dugmeler { display: flex; gap: 6px; }
   .oy-satir .dugmeler button { width: 46px; height: 42px; padding: 0; font-weight: 800; }
   .oy-satir .dugmeler button.secili { background: var(--mavi); color: #071a2e; }
+  .oy-satir .dugmeler button.genis { width: auto; padding: 0 12px; font-weight: 700; }
+  .oy-satir .dugmeler button.kabul { background: var(--dogru); color: #052b1b; }
+  .kart.istek { border: 2px solid var(--vurgu); padding: 10px 14px; }
+  .kart.istek .oy-satir { flex-wrap: wrap; }
+  .kart.istek .ad { white-space: normal; }
   .oy-satir .sonuc { font-weight: 700; }
   .iyi { color: var(--dogru); } .kotu { color: var(--yanlis); } .bekle { color: var(--soluk); font-weight: 400; }
   .tablo { width: 100%; border-collapse: collapse; }
@@ -232,8 +237,8 @@
   // ---- Ortak parçalar ----
   function kuralSecici(secili, eylem) {
     return `<div class="secenekler dikey">
-      <button data-is="${eylem}" data-k="dogru" class="${secili === "dogru" ? "secili" : ""}">1 doğru 2 yanlış<span class="kucuk">Oyuncular doğru olanı bulur</span></button>
-      <button data-is="${eylem}" data-k="yalan" class="${secili === "yalan" ? "secili" : ""}">2 doğru 1 yanlış<span class="kucuk">Klasik sürüm: oyuncular yanlış olanı bulur</span></button>
+      <button data-is="${eylem}" data-k="dogru" class="${secili === "dogru" ? "secili" : ""}"><b>1 doğru 2 yanlış</b><span class="kucuk">Oyuncular doğru olanı bulur</span></button>
+      <button data-is="${eylem}" data-k="yalan" class="${secili === "yalan" ? "secili" : ""}"><b>2 doğru 1 yanlış</b><span class="kucuk">Klasik sürüm: oyuncular yanlış olanı bulur</span></button>
     </div>`;
   }
   function turSecici(secili, eylem) {
@@ -609,6 +614,7 @@
       try {
         const j = await api("durum");
         hataSayisi = 0; baglantiGoster(false);
+        if (O) { O.zaman = Date.now(); yaz(ODA_KAYIT, O); }   // sayfa yenilenirse odaya kendiliğinden dönmek için
         gorunumAl(j.gorunum);
       } catch (e) {
         if (e.kod === 404 || e.kod === 403) { yaz(ODA_KAYIT, null); O = null; istekte = false; anaCiz(); bildir(e.message, 4000); return; }
@@ -634,10 +640,22 @@
     const onceki = V;
     V = v; vJson = j;
     const ben = V.oyuncular.find(o => o.id === V.ben);
-    const yeniAnahtar = [V.asama, V.sira, V.anlatan === V.ben].join("|");
-    // Anlatan yazarken ekranı tazeleme: yazdıkları silinmesin
-    if (yeniAnahtar === anahtar && V.asama === "yaz" && V.anlatan === V.ben) return;
-    const asamaDegisti = !onceki || onceki.asama !== V.asama || onceki.sira !== V.sira;
+    // Oyundan çıkarıldıysa ana menüye dön
+    if (!V.bekliyor && (!ben || ben.ayrildi)) {
+      yaz(ODA_KAYIT, null); yaz("dy-taslak", null); O = null; V = null; vJson = ""; anahtar = "";
+      anaCiz(); bildir("Odayı kuran seni oyundan çıkardı.", 4000);
+      return;
+    }
+    if (onceki && onceki.bekliyor && !V.bekliyor) bildir("🎉 Katılma isteğin kabul edildi!", 3000);
+    istekleriBildir();
+    const yeniAnahtar = [V.asama, V.sira, V.anlatan === V.ben, V.bekliyor].join("|");
+    // Anlatan yazarken ekranı tazeleme: yazdıkları silinmesin; yalnızca katılma isteklerini güncelle
+    if (yeniAnahtar === anahtar && V.asama === "yaz" && V.anlatan === V.ben) {
+      const alan = document.getElementById("bekleyenAlan");
+      if (alan) alan.innerHTML = bekleyenHtml();
+      return;
+    }
+    const asamaDegisti = !onceki || onceki.asama !== V.asama || onceki.sira !== V.sira || onceki.bekliyor !== V.bekliyor;
     anahtar = yeniAnahtar;
     goster(odaEkran(ben), !asamaDegisti);
     if (asamaDegisti && V.asama === "sonuc") konfeti();
@@ -652,7 +670,28 @@
     const sayac = V.asama === "lobi" || V.asama === "bitti" ? "" : ` · ${Math.min(V.sira + 1, V.toplam)}/${V.toplam}`;
     return `<div class="ust-bar"><span>Oda <b style="color:var(--vurgu);letter-spacing:.1em">${esc(V.kod)}</b>${sayac}</span>
       <button data-is="oMenu">☰ Menü</button></div>
-      ${sayac ? `<div class="ilerleme"><div style="width:${Math.round(V.sira / V.toplam * 100)}%"></div></div>` : ""}`;
+      ${sayac ? `<div class="ilerleme"><div style="width:${Math.round(V.sira / V.toplam * 100)}%"></div></div>` : ""}
+      <div id="bekleyenAlan">${bekleyenHtml()}</div>`;
+  }
+
+  // Oyun başladıktan sonra gelenlerin katılma istekleri (yalnızca odayı kurana görünür)
+  function bekleyenHtml() {
+    if (!V || !yoneticiyim() || !V.bekleyenler || !V.bekleyenler.length) return "";
+    const oyunda = V.asama === "yaz" || V.asama === "oyla" || V.asama === "sonuc";
+    return `<div class="kart istek">
+      ${V.bekleyenler.map(b => `<div class="oy-satir"><div class="ad"><span class="nokta ${b.cevrimici ? "" : "yok"}"></span> 🙋 <b>${esc(b.ad)}</b> katılmak istiyor</div>
+        <div class="dugmeler"><button class="genis kabul" data-is="oKabul" data-o="${esc(b.id)}">Kabul</button>
+        <button class="genis" data-is="oReddet" data-o="${esc(b.id)}">Reddet</button></div></div>`).join("")}
+      <p class="not">${oyunda ? "Kabul edilen oyuncu 0 puanla başlar, şu anki elin sonunda ve kalan ellerde anlatır." : "Kabul edilen oyuncu odaya katılır."}</p></div>`;
+  }
+  let gorulenIstekler = new Set();
+  function istekleriBildir() {
+    if (!yoneticiyim() || !V.bekleyenler) return;
+    for (const b of V.bekleyenler) if (!gorulenIstekler.has(b.id)) {
+      gorulenIstekler.add(b.id);
+      bildir(`🙋 ${b.ad} katılmak istiyor`, 3500);
+      try { navigator.vibrate && navigator.vibrate(200); } catch (e) {}
+    }
   }
 
   function odaLinki() { return `${location.origin}${location.pathname}?oda=${V.kod}`; }
@@ -662,6 +701,15 @@
     const anl = V.anlatan ? vO(V.anlatan) : null;
     const benAnlatan = V.anlatan === V.ben;
     const yon = yoneticiyim();
+
+    if (V.bekliyor) {
+      const kurucu = vO(V.yonetici);
+      return `${odaUstBar()}<div class="kart ortala"><div class="emoji">⏳</div>
+        <h2>Katılma isteğin gönderildi</h2>
+        <p class="not">Oyun ${V.asama === "bitti" ? "bitti" : "sürüyor"}. ${esc(kurucu ? kurucu.ad : "Odayı kuran")} onaylayınca odaya katılacaksın; ekran kendiliğinden açılır.</p>
+        <button class="ikincil" data-is="oIstekIptal">İsteği geri çek</button></div>
+        <div class="kart"><b>Odadakiler</b>${skorTablosu(vEtkin())}</div>`;
+    }
 
     if (V.asama === "lobi") {
       const ayarlar = yon
@@ -694,7 +742,10 @@
 
     if (V.asama === "yaz") {
       if (benAnlatan) {
-        if (taslak.anahtar !== anahtar) taslak = { cumleler: ["", "", ""], hedef: null, anahtar };
+        if (taslak.anahtar !== anahtar || taslak.kod !== V.kod) {
+          const k = oku("dy-taslak");   // sayfa yenilendiyse yarım yazılanı geri getir
+          taslak = k && k.anahtar === anahtar && k.kod === V.kod ? k : { cumleler: ["", "", ""], hedef: null, anahtar, kod: V.kod };
+        }
         return `${odaUstBar()}<div class="kart"><h2>Sıra sende, ${esc(ben.ad)}!</h2>
           ${yazFormu(V.kural, V.mod, taslak.cumleler, taslak.hedef)}
           <button class="ana" data-is="oGonder">Gönder</button></div>`;
@@ -771,7 +822,7 @@
 
   async function odadanCik() {
     try { await api("ayril"); } catch (e) {}
-    yaz(ODA_KAYIT, null); O = null; V = null; vJson = ""; anahtar = "";
+    yaz(ODA_KAYIT, null); yaz("dy-taslak", null); O = null; V = null; vJson = ""; anahtar = "";
     anaCiz();
   }
 
@@ -859,7 +910,7 @@
         // Gösterim sırasından anlatanın yazdığı sıraya çevir (numaralar[s] = giriş sırası + 1)
         const geri = { cumleler: ["", "", ""], hedef: V.numaralar[V.hedefS] - 1 };
         if (V.mod === "yaz") V.numaralar.forEach((n, s) => { geri.cumleler[n - 1] = V.cumleler[s]; });
-        taslak = { ...geri, anahtar: ["yaz", V.sira, true].join("|") };
+        taslak = { ...geri, anahtar: ["yaz", V.sira, true].join("|"), kod: V.kod }; yaz("dy-taslak", taslak);
         await eylem("geriAl", {}, b);
         return true;
       }
@@ -875,6 +926,13 @@
       case "oLobiye": eylem("lobiye", {}, b); return true;
       case "oAyril": onayla("Odadan çıkılsın mı?", odadanCik, "Çık"); return true;
       case "oMenu": odaMenu(); return true;
+      case "oKabul": eylem("kabul", { oyuncu: b.dataset.o }, b); return true;
+      case "oReddet": {
+        const ist = (V.bekleyenler || []).find(x => x.id === b.dataset.o);
+        onayla(`${ist ? ist.ad : "Bu kişi"} odaya alınmasın mı?`, () => eylem("reddet", { oyuncu: b.dataset.o }), "Reddet");
+        return true;
+      }
+      case "oIstekIptal": onayla("Katılma isteğin geri çekilsin mi?", odadanCik, "Geri çek"); return true;
     }
     return false;
   }
@@ -911,7 +969,7 @@
     const t = e.target;
     if (t.dataset.cumle === undefined) return;
     if (sahne === "tek") { T.cumleler[+t.dataset.cumle] = t.value; tKaydet(); }
-    if (sahne === "oda") taslak.cumleler[+t.dataset.cumle] = t.value;
+    if (sahne === "oda") { taslak.cumleler[+t.dataset.cumle] = t.value; yaz("dy-taslak", taslak); }
   });
 
   document.addEventListener("click", async e => {
@@ -922,7 +980,7 @@
     if (is === "hedefSec") {
       const i = +b.dataset.i;
       if (sahne === "tek") { T.hedef = i; tKaydet(); hedefIsaretle(T.kural, i); }
-      if (sahne === "oda") { taslak.hedef = i; hedefIsaretle(V.kural, i); }
+      if (sahne === "oda") { taslak.hedef = i; yaz("dy-taslak", taslak); hedefIsaretle(V.kural, i); }
       return;
     }
     switch (is) {
@@ -943,6 +1001,10 @@
   const kayitliOda = oku(ODA_KAYIT);
   if (davet && kayitliOda && kayitliOda.kod === davet) { O = kayitliOda; odaBaslat(); goster(`<p class="alt" style="margin-top:40px">Odaya bağlanılıyor…</p>`); }
   else if (davet) katilCiz(davet);
+  // Son 6 saatte bağlı olunan odaya, sayfa yenilenince ya da yeniden açılınca kendiliğinden dön
+  else if (kayitliOda && Date.now() - (kayitliOda.zaman || 0) < 6 * 3600 * 1000) {
+    O = kayitliOda; goster(`<p class="alt" style="margin-top:40px">Odaya bağlanılıyor…</p>`); odaBaslat();
+  }
   else anaCiz();
 })();
 </script>
