@@ -597,7 +597,7 @@
       let r;
       try {
         // Takılan bağlantıyı 5 sn'de bırak, yeniden dene (eski tarayıcıda zaman aşımı yoksa bekler)
-        const sinyal = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(tekrarli ? 5000 : 8000) : undefined;
+        const sinyal = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(tekrarli ? 5000 : 4000) : undefined;
         r = await fetch(API, { method: "POST", headers: { "Content-Type": "application/json" }, signal: sinyal,
           body: JSON.stringify({ is, kod: O?.kod, tok: O?.tok, ...veri }) });
       } catch (e) {
